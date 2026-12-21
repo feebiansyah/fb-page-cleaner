@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="id">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hapus Story Arsip Fanpage</title>
+<style>
+  *{box-sizing:border-box}body{margin:0;background:#f4f6fb;color:#172033;font:16px system-ui,sans-serif}
+  main{max-width:760px;margin:32px auto;padding:0 16px}h1{font-size:28px}
+  section{background:white;border:1px solid #dce3ee;border-radius:12px;padding:20px;margin:18px 0}
+  input,select,button{font:inherit}input,select{width:100%;padding:12px;border:1px solid #bdc7d6;border-radius:6px;margin:8px 0 14px}
+  button{border:0;border-radius:6px;padding:11px 16px;background:#245ec4;color:white;cursor:pointer;margin:4px 6px 4px 0}
+  button:disabled{opacity:.5;cursor:not-allowed}.danger{background:#af2828}.muted{background:#e5ecf8;color:#2452a4}
+  #message{white-space:pre-wrap;background:#e7f0ff;padding:14px;border-radius:8px;min-height:50px}
+  li{padding:8px 0;border-bottom:1px solid #eee}small{color:#5c687b}a{color:#245ec4}
+</style>
+<main>
+<h1>Hapus Story Arsip Fanpage</h1>
+<p>Masukkan token akun pengelola, pilih Fanpage, lalu hapus arsip bertahap.</p>
+<section>
+  <h2>1. Hubungkan akun</h2>
+  <label>Access token akun Facebook<input id="token" type="password" autocomplete="off"></label>
+  <button id="login">Tampilkan Fanpage</button>
+</section>
+<section id="selection" hidden>
+  <h2>2. Pilih Fanpage</h2>
+  <input id="search" placeholder="Cari nama Fanpage">
+  <select id="page"></select>
+  <button id="load">Muat Story arsip pertama</button>
+</section>
+<section id="preview" hidden>
+  <h2>3. Hapus Story arsip</h2>
+  <p id="count"></p>
+  <ul id="samples"></ul>
+  <button class="danger" id="deleteBatch">Hapus batch ini</button>
+  <button class="danger" id="deleteAll">Hapus semua bertahap</button>
+  <p><small>Meta dapat membatasi kuota. Proses berhenti saat muncul batas; Story yang sudah berhasil tidak diulang. Penghapusan permanen.</small></p>
+</section>
+<section id="progress" hidden>
+  <h2>Progres</h2><p id="stats"></p>
+  <button class="muted" id="stop">Hentikan setelah permintaan berjalan</button>
+  <button class="muted" id="csv" hidden>Unduh laporan CSV</button>
+</section>
+<p id="message" role="status">Siap.</p>
+<p><small>Token berada di memori server selama proses. Jangan gunakan server publik tanpa autentikasi. <a href="/">Mode hapus postingan</a>.</small></p>
+</main>
+<script>
+let sessionId="", pages=[], batch=[], jobId="", timer=null;
+const el=id=>document.getElementById(id);
+const say=s=>el("message").textContent=s;
+async function request(url, options){
+  const response=await fetch(url,options);
+  const result=await response.json();
+  if(!response.ok)throw Error(typeof result.detail==="object" ? result.detail.message : result.detail || result.error || "Permintaan gagal");
+  return result;
+}
+function selected(){return el("page").value}
+function renderPages(){
+  const term=el("search").value.toLowerCase();
+  const found=pages.filter(p=>p.name.toLowerCase().includes(term));
+  el("page").replaceChildren(...found.map(p=>new Option(p.name+" ("+p.id+")",p.id)));
+}
+el("login").onclick=async()=>{
+  el("login").disabled=true;
+  try{
+    const form=new FormData(); form.set("token",el("token").value.trim());
+    const data=await request("/api/login",{method:"POST",body:form});
+    sessionId=data.session_id; pages=data.pages.filter(p=>p.has_token);
+    renderPages();el("selection").hidden=false;el("preview").hidden=true;
+    el("token").value="";say(pages.length+" Fanpage tersedia. Pilih satu Fanpage.");
+  }catch(e){say("Gagal memuat Fanpage: "+e.message)}
+  finally{el("login").disabled=false}
+};
+el("search").oninput=renderPages;
+el("page").onchange=()=>{batch=[];el("preview").hidden=true};
+el("load").onclick=async()=>{
+  if(!selected())return;
+  el("load").disabled=true; say("Memuat hingga 100 Story arsip pertama...");
+  try{
+    const result=await request("/api/story-batch/"+encodeURIComponent(sessionId)+"/"+encodeURIComponent(selected()));
+    batch=result.stories;
+    el("preview").hidden=!batch.length;
+    el("count").textContent=batch.length+" Story pertama siap."+ (result.has_more?" Masih ada halaman berikutnya.":"");
+    el("samples").replaceChildren(...batch.slice(0,5).map(s=>{
+      const li=document.createElement("li");
+      li.textContent=(s.media_type||"Story")+" · "+(s.creation_time||"tanpa tanggal")+" · "+s.media_id;
+      return li;
+    }));
+    say(batch.length ? "Arsip siap. Tinjau Fanpage dan konfirmasi penghapusan." : "Tidak ada Story arsip pada halaman pertama.");
+  }catch(e){say("Gagal memuat arsip: "+e.message)}
+  finally{el("load").disabled=false}
+};
+async function start(automatic){
+  if(!batch.length||!sessionId)return;
+  const name=el("page").selectedOptions[0].text;
+  if(!confirm("Hapus "+(automatic?"seluruh arsip secara bertahap":"hingga "+batch.length+" Story dalam batch ini")+" dari "+name+"? Ini permanen."))return;
+  el("deleteBatch").disabled=el("deleteAll").disabled=true;
+  try{
+    const job=await request("/api/story-delete",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({session_id:sessionId,page_id:selected(),media_ids:batch.map(s=>s.media_id),automatic})});
+    jobId=job.job_id; el("progress").hidden=false; el("csv").hidden=true;
+    el("load").disabled=true;await poll();
+    timer=setInterval(poll,1500);
+  }catch(e){say("Gagal mulai: "+e.message);el("deleteBatch").disabled=el("deleteAll").disabled=false}
+}
+el("deleteBatch").onclick=()=>start(false);
+el("deleteAll").onclick=()=>start(true);
+let lastJob=null;
+async function poll(){
+  if(!jobId)return;
+  try{
+    lastJob=await request("/api/story-delete/progress/"+encodeURIComponent(jobId));
+    el("stats").textContent=lastJob.success+" berhasil · "+lastJob.failed+" gagal · "+lastJob.rate_limited+" tertahan kuota · "+lastJob.total_seen+" dibaca";
+    say(lastJob.note || (lastJob.status==="running"?"Proses sedang berjalan...":"Proses "+lastJob.status+"."));
+    if(lastJob.status!=="running"){
+      clearInterval(timer);timer=null;jobId="";
+      el("csv").hidden=!lastJob.results.length;
+      el("load").disabled=false;el("deleteBatch").disabled=el("deleteAll").disabled=false;
+      batch=[];el("preview").hidden=true;
+    }
+  }catch(e){clearInterval(timer);timer=null;say("Gagal membaca progres: "+e.message)}
+}
+el("stop").onclick=async()=>{if(jobId)try{await request("/api/story-delete/stop/"+encodeURIComponent(jobId),{method:"POST"});say("Permintaan berhenti dikirim.")}catch(e){say(e.message)}};
+el("csv").onclick=()=>{
+  if(!lastJob)return;
+  const rows=[["post_id","media_id","status","kode","error"],...lastJob.results.map(r=>[r.post_id,r.media_id,r.success?"berhasil":r.code?"kuota":"gagal",r.code||"",r.error||""])];
+  const csv=rows.map(row=>row.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(",")).join("\r\n");
+  const link=document.createElement("a");link.href=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+  link.download="laporan-story-"+Date.now()+".csv";link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+</script>
+</html>
