@@ -30,6 +30,11 @@ SESSIONS: Dict[str, Dict] = {}  # session_id -> {user_token, pages, etc}
 GRAPH_VERSION = "v26.0"
 BASE_URL = f"https://graph.facebook.com/{GRAPH_VERSION}"
 
+# Story mode shares the existing token-to-Page session, but uses separate jobs.
+from story_routes import mount_story_routes
+
+mount_story_routes(app, SESSIONS)
+
 
 class DeleteRequest(BaseModel):
     session_id: str
