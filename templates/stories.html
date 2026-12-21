@@ -3,45 +3,50 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hapus Story Arsip Fanpage</title>
+<script src="https://cdn.tailwindcss.com"></script>
 <style>
-  *{box-sizing:border-box}body{margin:0;background:#f4f6fb;color:#172033;font:16px system-ui,sans-serif}
-  main{max-width:760px;margin:32px auto;padding:0 16px}h1{font-size:28px}
-  section{background:white;border:1px solid #dce3ee;border-radius:12px;padding:20px;margin:18px 0}
-  input,select,button{font:inherit}input,select{width:100%;padding:12px;border:1px solid #bdc7d6;border-radius:6px;margin:8px 0 14px}
-  button{border:0;border-radius:6px;padding:11px 16px;background:#245ec4;color:white;cursor:pointer;margin:4px 6px 4px 0}
-  button:disabled{opacity:.5;cursor:not-allowed}.danger{background:#af2828}.muted{background:#e5ecf8;color:#2452a4}
-  #message{white-space:pre-wrap;background:#e7f0ff;padding:14px;border-radius:8px;min-height:50px}
-  li{padding:8px 0;border-bottom:1px solid #eee}small{color:#5c687b}a{color:#245ec4}
+  [hidden]{display:none!important}button:disabled{opacity:.5;cursor:not-allowed}
+  #message{white-space:pre-wrap}#samples{max-height:24rem;overflow:auto}
 </style>
-<main>
-<h1>Hapus Story Arsip Fanpage</h1>
-<p>Masukkan token akun pengelola, pilih Fanpage, lalu hapus arsip bertahap.</p>
-<section>
-  <h2>1. Hubungkan akun</h2>
-  <label>Access token akun Facebook<input id="token" type="password" autocomplete="off"></label>
-  <button id="login">Tampilkan Fanpage</button>
+<main class="max-w-5xl mx-auto p-6 min-h-screen bg-gray-100">
+<h1 class="text-2xl font-bold mb-2">Facebook Page Cleaner</h1>
+<p class="text-sm mb-6"><a href="/" class="text-blue-700 underline">Postingan Feed</a> &nbsp;|&nbsp; <strong>Story Arsip</strong></p>
+<section class="bg-white rounded-lg shadow p-6 mb-6">
+  <h2 class="font-semibold mb-3">Token akun pengelola</h2>
+  <label class="block text-sm mb-2" for="token">User / System User Access Token</label>
+  <textarea id="token" rows="3" class="w-full border rounded p-2 font-mono text-sm" autocomplete="off"></textarea>
+  <button class="mt-3 bg-blue-600 text-white px-4 py-2 rounded" id="login">Load Pages</button>
 </section>
-<section id="selection" hidden>
-  <h2>2. Pilih Fanpage</h2>
-  <input id="search" placeholder="Cari nama Fanpage">
-  <select id="page"></select>
-  <button id="load">Muat Story arsip pertama</button>
+<section class="bg-white rounded-lg shadow p-6 mb-6" id="selection" hidden>
+  <h2 class="font-semibold mb-3">Pilih Page</h2>
+  <input id="search" class="w-full border rounded p-2 mb-2" placeholder="Cari nama Fanpage">
+  <select id="page" class="w-full border rounded p-2 mb-3"></select>
+  <button class="bg-green-600 text-white px-4 py-2 rounded" id="load">Load Story Arsip (100 pertama)</button>
 </section>
-<section id="preview" hidden>
-  <h2>3. Hapus Story arsip</h2>
-  <p id="count"></p>
-  <ul id="samples"></ul>
-  <button class="danger" id="deleteBatch">Hapus batch ini</button>
-  <button class="danger" id="deleteAll">Hapus semua bertahap</button>
-  <p><small>Meta dapat membatasi kuota. Proses berhenti saat muncul batas; Story yang sudah berhasil tidak diulang. Penghapusan permanen.</small></p>
+<section class="bg-white rounded-lg shadow p-6 mb-6" id="preview" hidden>
+  <div class="flex flex-wrap justify-between gap-2 mb-3">
+    <h2 class="font-semibold">Story Arsip</h2>
+    <label class="text-sm"><input type="checkbox" id="dry-run" checked> Dry Run (simulasi)</label>
+  </div>
+  <p id="count" class="text-sm mb-3"></p>
+  <div class="flex gap-2 mb-3">
+    <button class="border px-3 py-1 rounded text-sm" id="selectAll">Pilih Semua</button>
+    <button class="border px-3 py-1 rounded text-sm" id="selectNone">Hapus Pilihan</button>
+  </div>
+  <ul id="samples" class="border rounded p-2 text-sm mb-3"></ul>
+  <label class="text-sm">Jeda tiap penghapusan: <input id="delay" type="number" min="300" max="60000" value="800" class="border rounded px-2 py-1 w-20"> ms</label>
+  <p class="text-xs text-gray-600 my-3">Story dikirim satu per satu. Jeda hanya meredam lonjakan; tidak menambah kuota Meta.</p>
+  <button class="bg-red-600 text-white px-4 py-2 rounded" id="deleteBatch">Hapus yang Dipilih</button>
+  <button class="bg-red-600 text-white px-4 py-2 rounded" id="deleteAll">Hapus Semua Bertahap</button>
 </section>
-<section id="progress" hidden>
-  <h2>Progres</h2><p id="stats"></p>
-  <button class="muted" id="stop">Hentikan setelah permintaan berjalan</button>
-  <button class="muted" id="csv" hidden>Unduh laporan CSV</button>
+<section class="bg-white rounded-lg shadow p-6 mb-6" id="progress" hidden>
+  <h2 class="font-semibold mb-3">Progres</h2><p id="stats" class="text-sm mb-2"></p>
+  <div class="w-full bg-gray-200 h-3 rounded mb-3"><div id="bar" class="bg-green-500 h-3 rounded" style="width:0%"></div></div>
+  <button class="border px-3 py-2 rounded text-sm" id="stop">Hentikan</button>
+  <button class="border px-3 py-2 rounded text-sm" id="csv" hidden>Unduh laporan CSV</button>
 </section>
-<p id="message" role="status">Siap.</p>
-<p><small>Token berada di memori server selama proses. Jangan gunakan server publik tanpa autentikasi. <a href="/">Mode hapus postingan</a>.</small></p>
+<p id="message" class="bg-blue-50 p-4 rounded text-sm" role="status">Siap.</p>
+<p class="text-xs text-gray-600 mt-4">Token berada di memori server selama proses. Jangan gunakan server publik tanpa autentikasi.</p>
 </main>
 <script>
 let sessionId="", pages=[], batch=[], jobId="", timer=null;
@@ -80,23 +85,33 @@ el("load").onclick=async()=>{
     batch=result.stories;
     el("preview").hidden=!batch.length;
     el("count").textContent=batch.length+" Story pertama siap."+ (result.has_more?" Masih ada halaman berikutnya.":"");
-    el("samples").replaceChildren(...batch.slice(0,5).map(s=>{
+    el("samples").replaceChildren(...batch.map(s=>{
       const li=document.createElement("li");
-      li.textContent=(s.media_type||"Story")+" · "+(s.creation_time||"tanpa tanggal")+" · "+s.media_id;
+      li.className="border-b p-2";
+      const label=document.createElement("label");label.className="flex gap-2 items-center";
+      const check=document.createElement("input");check.type="checkbox";check.className="story-check";check.value=s.media_id;
+      const text=document.createElement("span");text.textContent=(s.media_type||"Story")+" · "+(s.creation_time||"tanpa tanggal")+" · "+s.media_id;
+      label.append(check,text);li.append(label);
       return li;
     }));
     say(batch.length ? "Arsip siap. Tinjau Fanpage dan konfirmasi penghapusan." : "Tidak ada Story arsip pada halaman pertama.");
   }catch(e){say("Gagal memuat arsip: "+e.message)}
   finally{el("load").disabled=false}
 };
+el("selectAll").onclick=()=>document.querySelectorAll(".story-check").forEach(c=>c.checked=true);
+el("selectNone").onclick=()=>document.querySelectorAll(".story-check").forEach(c=>c.checked=false);
 async function start(automatic){
   if(!batch.length||!sessionId)return;
+  const ids=automatic?batch.map(s=>s.media_id):Array.from(document.querySelectorAll(".story-check:checked"),c=>c.value);
+  if(!ids.length){say("Pilih Story dahulu.");return}
+  const dry=el("dry-run").checked;
+  const delay=Math.max(300,Math.min(60000,Number(el("delay").value)||800));
   const name=el("page").selectedOptions[0].text;
-  if(!confirm("Hapus "+(automatic?"seluruh arsip secara bertahap":"hingga "+batch.length+" Story dalam batch ini")+" dari "+name+"? Ini permanen."))return;
+  if(!dry&&!confirm("Hapus "+(automatic?"seluruh arsip secara bertahap":ids.length+" Story terpilih")+" dari "+name+"? Ini permanen."))return;
   el("deleteBatch").disabled=el("deleteAll").disabled=true;
   try{
     const job=await request("/api/story-delete",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({session_id:sessionId,page_id:selected(),media_ids:batch.map(s=>s.media_id),automatic})});
+      body:JSON.stringify({session_id:sessionId,page_id:selected(),media_ids:ids,automatic,dry_run:dry,delay_ms:delay})});
     jobId=job.job_id; el("progress").hidden=false; el("csv").hidden=true;
     el("load").disabled=true;await poll();
     timer=setInterval(poll,1500);
@@ -109,20 +124,21 @@ async function poll(){
   if(!jobId)return;
   try{
     lastJob=await request("/api/story-delete/progress/"+encodeURIComponent(jobId));
-    el("stats").textContent=lastJob.success+" berhasil · "+lastJob.failed+" gagal · "+lastJob.rate_limited+" tertahan kuota · "+lastJob.total_seen+" dibaca";
+    el("stats").textContent=(lastJob.dry_run?lastJob.success+" simulasi (tidak dihapus)":lastJob.success+" berhasil")+" · "+lastJob.failed+" gagal · "+lastJob.rate_limited+" tertahan kuota · "+lastJob.total_seen+" dibaca";
+    el("bar").style.width=(lastJob.total_seen?Math.min(100,Math.round(lastJob.completed/lastJob.total_seen*100)):0)+"%";
     say(lastJob.note || (lastJob.status==="running"?"Proses sedang berjalan...":"Proses "+lastJob.status+"."));
     if(lastJob.status!=="running"){
       clearInterval(timer);timer=null;jobId="";
       el("csv").hidden=!lastJob.results.length;
       el("load").disabled=false;el("deleteBatch").disabled=el("deleteAll").disabled=false;
-      batch=[];el("preview").hidden=true;
+      if(!lastJob.dry_run){batch=[];el("preview").hidden=true}
     }
   }catch(e){clearInterval(timer);timer=null;say("Gagal membaca progres: "+e.message)}
 }
 el("stop").onclick=async()=>{if(jobId)try{await request("/api/story-delete/stop/"+encodeURIComponent(jobId),{method:"POST"});say("Permintaan berhenti dikirim.")}catch(e){say(e.message)}};
 el("csv").onclick=()=>{
   if(!lastJob)return;
-  const rows=[["post_id","media_id","status","kode","error"],...lastJob.results.map(r=>[r.post_id,r.media_id,r.success?"berhasil":r.code?"kuota":"gagal",r.code||"",r.error||""])];
+  const rows=[["post_id","media_id","status","kode","error"],...lastJob.results.map(r=>[r.post_id,r.media_id,r.dry_run?"simulasi":r.success?"berhasil":r.code?"kuota":"gagal",r.code||"",r.error||""])];
   const csv=rows.map(row=>row.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(",")).join("\r\n");
   const link=document.createElement("a");link.href=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
   link.download="laporan-story-"+Date.now()+".csv";link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);

@@ -27,6 +27,8 @@ class StoryDeleteRequest(BaseModel):
     page_id: str
     media_ids: list[str] = Field(default_factory=list, max_length=100)
     automatic: bool = False
+    dry_run: bool = False
+    delay_ms: int = Field(default=800, ge=300, le=60000)
 
 
 class MetaFailure(Exception):
@@ -127,48 +129,47 @@ async def run_story_job(job: dict, first_batch: list[dict], token: str):
         async with httpx.AsyncClient(timeout=30.0) as client:
             while batch and not job["stop"]:
                 job["total_seen"] += len(batch)
-                for offset in range(0, len(batch), 3):
+                for story in batch:
                     if job["stop"]:
                         break
-
-                    async def remove(story: dict):
+                    if job["dry_run"]:
+                        result = {"media_id": story["media_id"], "post_id": story["post_id"],
+                                  "success": True, "dry_run": True, "error": None, "code": None, "usage": 0}
+                    else:
                         async with DELETE_SLOTS:
-                            if job["stop"]:
-                                return None
                             try:
                                 response = await client.delete(f"{GRAPH}/{story['media_id']}",
                                                                headers={"Authorization": f"Bearer {token}"})
                                 data = response.json()
                                 success = response.is_success and isinstance(data, dict) and data.get("success") is True
                                 message, code = safe_error(data, token) if not success else (None, None)
-                                return {"media_id": story["media_id"], "post_id": story["post_id"],
-                                        "success": success, "error": message, "code": code,
-                                        "usage": usage_percent(response.headers)}
+                                result = {"media_id": story["media_id"], "post_id": story["post_id"],
+                                          "success": success, "error": message, "code": code,
+                                          "usage": usage_percent(response.headers)}
                             except (httpx.HTTPError, ValueError):
-                                return {"media_id": story["media_id"], "post_id": story["post_id"],
-                                        "success": False, "error": "Respons DELETE tidak diketahui. Periksa arsip sebelum mengulang.",
-                                        "code": None, "usage": 0}
-
-                    results = await asyncio.gather(*(remove(item) for item in batch[offset:offset + 3]))
-                    for result in results:
-                        if result is None:
-                            continue
-                        job["results"].append(result)
-                        job["completed"] += 1
-                        if result["success"]:
-                            job["success"] += 1
+                                result = {"media_id": story["media_id"], "post_id": story["post_id"],
+                                          "success": False, "error": "Respons DELETE tidak diketahui. Periksa arsip sebelum mengulang.",
+                                          "code": None, "usage": 0}
+                    job["results"].append(result)
+                    job["completed"] += 1
+                    if result["success"]:
+                        job["success"] += 1
+                        if not job["dry_run"]:
                             seen_success.add(result["media_id"])
-                        elif result["code"] in RATE_CODES:
-                            job["rate_limited"] += 1
-                            job["stop"] = True
-                            job["note"] = f"Meta membatasi kuota (kode {result['code']}). Lanjutkan setelah pulih."
-                        else:
-                            job["failed"] += 1
-                            job["stop"] = True
-                            job["note"] = result["error"]
+                    elif result["code"] in RATE_CODES:
+                        job["rate_limited"] += 1
+                        job["stop"] = True
+                        job["note"] = f"Meta membatasi kuota (kode {result['code']}). Lanjutkan setelah pulih."
+                    else:
+                        job["failed"] += 1
+                        job["stop"] = True
+                        job["note"] = result["error"]
                     if job["stop"]:
                         break
-                    usage = max((result["usage"] for result in results if result), default=0)
+                    usage = result["usage"]
+                    job["usage"] = max(job["usage"], usage)
+                    if job["dry_run"]:
+                        continue
                     if usage >= 90:
                         job["note"] = "Pemakaian kuota Meta tinggi; jeda 60 detik."
                         for _ in range(60):
@@ -176,8 +177,8 @@ async def run_story_job(job: dict, first_batch: list[dict], token: str):
                                 break
                             await asyncio.sleep(1)
                     else:
-                        await asyncio.sleep(2 if usage >= 70 else 0.8)
-                if job["stop"] or not job["automatic"]:
+                        await asyncio.sleep(max(job["delay_ms"] / 1000, 2 if usage >= 70 else 0))
+                if job["stop"] or not job["automatic"] or job["dry_run"]:
                     break
                 await asyncio.sleep(1)
                 batch, has_more, _usage = await fetch_story_batch(client, page_id, token)
@@ -230,7 +231,8 @@ def mount_story_routes(app, sessions: dict):
         job_id = secrets.token_urlsafe(24)
         job = {"job_id": job_id, "page_id": req.page_id, "status": "running", "automatic": req.automatic,
                "total_seen": 0, "completed": 0, "success": 0, "failed": 0, "rate_limited": 0,
-               "note": "", "stop": False, "results": [], "created": time.time()}
+               "note": "", "stop": False, "results": [], "created": time.time(),
+               "dry_run": req.dry_run, "delay_ms": req.delay_ms, "usage": 0}
         STORY_JOBS[job_id] = job
         asyncio.create_task(run_story_job(job, [known[media_id] for media_id in ids], page["access_token"]))
         return {"job_id": job_id, "status": "running"}
