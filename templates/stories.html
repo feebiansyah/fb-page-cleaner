@@ -34,8 +34,9 @@
     <button class="border px-3 py-1 rounded text-sm" id="selectNone">Hapus Pilihan</button>
   </div>
   <ul id="samples" class="border rounded p-2 text-sm mb-3"></ul>
-  <label class="text-sm">Jeda tiap penghapusan: <input id="delay" type="number" min="300" max="60000" value="800" class="border rounded px-2 py-1 w-20"> ms</label>
-  <p class="text-xs text-gray-600 my-3">Story dikirim satu per satu. Jeda hanya meredam lonjakan; tidak menambah kuota Meta.</p>
+  <label class="text-sm">Jeda tiap gelombang: <input id="delay" type="number" min="300" max="60000" value="800" class="border rounded px-2 py-1 w-20"> ms</label>
+  <label class="text-sm ml-3">Maksimal paralel: <select id="concurrency" class="border rounded px-2 py-1"><option value="1">1</option><option value="2">2</option><option value="3" selected>3 (otomatis turun saat kuota tinggi)</option></select></label>
+  <p class="text-xs text-gray-600 my-3">Meta tetap membatasi jumlah permintaan. Alat mengurangi paralel dan menambah jeda jika pemakaian kuota tinggi.</p>
   <button class="bg-red-600 text-white px-4 py-2 rounded" id="deleteBatch">Hapus yang Dipilih</button>
   <button class="bg-red-600 text-white px-4 py-2 rounded" id="deleteAll">Hapus Semua Bertahap</button>
 </section>
@@ -106,12 +107,13 @@ async function start(automatic){
   if(!ids.length){say("Pilih Story dahulu.");return}
   const dry=el("dry-run").checked;
   const delay=Math.max(300,Math.min(60000,Number(el("delay").value)||800));
+  const concurrency=Number(el("concurrency").value);
   const name=el("page").selectedOptions[0].text;
   if(!dry&&!confirm("Hapus "+(automatic?"seluruh arsip secara bertahap":ids.length+" Story terpilih")+" dari "+name+"? Ini permanen."))return;
   el("deleteBatch").disabled=el("deleteAll").disabled=true;
   try{
     const job=await request("/api/story-delete",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({session_id:sessionId,page_id:selected(),media_ids:ids,automatic,dry_run:dry,delay_ms:delay})});
+      body:JSON.stringify({session_id:sessionId,page_id:selected(),media_ids:ids,automatic,dry_run:dry,delay_ms:delay,concurrency})});
     jobId=job.job_id; el("progress").hidden=false; el("csv").hidden=true;
     el("load").disabled=true;await poll();
     timer=setInterval(poll,1500);
@@ -124,7 +126,7 @@ async function poll(){
   if(!jobId)return;
   try{
     lastJob=await request("/api/story-delete/progress/"+encodeURIComponent(jobId));
-    el("stats").textContent=(lastJob.dry_run?lastJob.success+" simulasi (tidak dihapus)":lastJob.success+" berhasil")+" · "+lastJob.failed+" gagal · "+lastJob.rate_limited+" tertahan kuota · "+lastJob.total_seen+" dibaca";
+    el("stats").textContent=(lastJob.dry_run?lastJob.success+" simulasi (tidak dihapus)":lastJob.success+" berhasil")+" · "+lastJob.failed+" gagal · "+lastJob.rate_limited+" tertahan kuota · "+lastJob.total_seen+" dibaca"+(lastJob.active_concurrency?" · paralel "+lastJob.active_concurrency:"");
     el("bar").style.width=(lastJob.total_seen?Math.min(100,Math.round(lastJob.completed/lastJob.total_seen*100)):0)+"%";
     say(lastJob.note || (lastJob.status==="running"?"Proses sedang berjalan...":"Proses "+lastJob.status+"."));
     if(lastJob.status!=="running"){
