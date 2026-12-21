@@ -29,6 +29,7 @@ class StoryDeleteRequest(BaseModel):
     automatic: bool = False
     dry_run: bool = False
     delay_ms: int = Field(default=800, ge=300, le=60000)
+    concurrency: int = Field(default=3, ge=1, le=3)
 
 
 class MetaFailure(Exception):
@@ -125,48 +126,62 @@ async def run_story_job(job: dict, first_batch: list[dict], token: str):
     page_id = job["page_id"]
     seen_success: set[str] = set()
     batch = first_batch
+    async def remove(client: httpx.AsyncClient, story: dict):
+        async with DELETE_SLOTS:
+            try:
+                response = await client.delete(f"{GRAPH}/{story['media_id']}",
+                                               headers={"Authorization": f"Bearer {token}"})
+                data = response.json()
+                success = response.is_success and isinstance(data, dict) and data.get("success") is True
+                message, code = safe_error(data, token) if not success else (None, None)
+                return {"media_id": story["media_id"], "post_id": story["post_id"],
+                        "success": success, "error": message, "code": code,
+                        "usage": usage_percent(response.headers)}
+            except (httpx.HTTPError, ValueError):
+                return {"media_id": story["media_id"], "post_id": story["post_id"],
+                        "success": False, "error": "Respons DELETE tidak diketahui. Periksa arsip sebelum mengulang.",
+                        "code": None, "usage": 0}
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             while batch and not job["stop"]:
                 job["total_seen"] += len(batch)
-                for story in batch:
+                offset = 0
+                while offset < len(batch):
                     if job["stop"]:
                         break
                     if job["dry_run"]:
-                        result = {"media_id": story["media_id"], "post_id": story["post_id"],
-                                  "success": True, "dry_run": True, "error": None, "code": None, "usage": 0}
+                        wave = batch[offset:]
+                        results = [{"media_id": story["media_id"], "post_id": story["post_id"],
+                                    "success": True, "dry_run": True, "error": None, "code": None, "usage": 0}
+                                   for story in wave]
                     else:
-                        async with DELETE_SLOTS:
-                            try:
-                                response = await client.delete(f"{GRAPH}/{story['media_id']}",
-                                                               headers={"Authorization": f"Bearer {token}"})
-                                data = response.json()
-                                success = response.is_success and isinstance(data, dict) and data.get("success") is True
-                                message, code = safe_error(data, token) if not success else (None, None)
-                                result = {"media_id": story["media_id"], "post_id": story["post_id"],
-                                          "success": success, "error": message, "code": code,
-                                          "usage": usage_percent(response.headers)}
-                            except (httpx.HTTPError, ValueError):
-                                result = {"media_id": story["media_id"], "post_id": story["post_id"],
-                                          "success": False, "error": "Respons DELETE tidak diketahui. Periksa arsip sebelum mengulang.",
-                                          "code": None, "usage": 0}
-                    job["results"].append(result)
-                    job["completed"] += 1
-                    if result["success"]:
-                        job["success"] += 1
-                        if not job["dry_run"]:
-                            seen_success.add(result["media_id"])
-                    elif result["code"] in RATE_CODES:
-                        job["rate_limited"] += 1
-                        job["stop"] = True
-                        job["note"] = f"Meta membatasi kuota (kode {result['code']}). Lanjutkan setelah pulih."
-                    else:
-                        job["failed"] += 1
-                        job["stop"] = True
-                        job["note"] = result["error"]
+                        current = job["current_usage"]
+                        width = min(job["max_concurrency"], 1 if current >= 70 else 2 if current >= 50 else 3)
+                        wave = batch[offset:offset + width]
+                        results = await asyncio.gather(*(remove(client, story) for story in wave))
+                        job["active_concurrency"] = width
+                    offset += len(wave)
+                    for result in results:
+                        job["results"].append(result)
+                        job["completed"] += 1
+                        if result["success"]:
+                            job["success"] += 1
+                            if not job["dry_run"]:
+                                seen_success.add(result["media_id"])
+                        elif result["code"] in RATE_CODES:
+                            job["rate_limited"] += 1
+                            job["stop"] = True
+                            job["note"] = f"Meta membatasi kuota (kode {result['code']}). Lanjutkan setelah pulih."
+                        else:
+                            job["failed"] += 1
+                            job["stop"] = True
+                            job["note"] = result["error"]
                     if job["stop"]:
                         break
-                    usage = result["usage"]
+                    observed_usage = max((result["usage"] for result in results), default=0)
+                    if observed_usage:
+                        job["current_usage"] = observed_usage
+                    usage = job["current_usage"]
                     job["usage"] = max(job["usage"], usage)
                     if job["dry_run"]:
                         continue
@@ -181,7 +196,9 @@ async def run_story_job(job: dict, first_batch: list[dict], token: str):
                 if job["stop"] or not job["automatic"] or job["dry_run"]:
                     break
                 await asyncio.sleep(1)
-                batch, has_more, _usage = await fetch_story_batch(client, page_id, token)
+                batch, has_more, next_usage = await fetch_story_batch(client, page_id, token)
+                if next_usage:
+                    job["current_usage"] = next_usage
                 if any(item["media_id"] in seen_success for item in batch):
                     raise MetaFailure("Story yang dihapus masih muncul di Meta. Periksa arsip sebelum melanjutkan.")
                 if not batch and has_more:
@@ -216,6 +233,7 @@ def mount_story_routes(app, sessions: dict):
             raise HTTPException(429 if exc.code in RATE_CODES else 502,
                                 {"message": exc.message, "code": exc.code}) from exc
         session.setdefault("story_batches", {})[page_id] = {item["media_id"]: item for item in stories}
+        session.setdefault("story_usage", {})[page_id] = usage
         return {"stories": stories, "has_more": has_more, "usage": usage}
 
     @router.post("/api/story-delete")
@@ -232,7 +250,9 @@ def mount_story_routes(app, sessions: dict):
         job = {"job_id": job_id, "page_id": req.page_id, "status": "running", "automatic": req.automatic,
                "total_seen": 0, "completed": 0, "success": 0, "failed": 0, "rate_limited": 0,
                "note": "", "stop": False, "results": [], "created": time.time(),
-               "dry_run": req.dry_run, "delay_ms": req.delay_ms, "usage": 0}
+               "dry_run": req.dry_run, "delay_ms": req.delay_ms, "usage": 0,
+               "current_usage": session.get("story_usage", {}).get(req.page_id, 0),
+               "max_concurrency": req.concurrency, "active_concurrency": 0}
         STORY_JOBS[job_id] = job
         asyncio.create_task(run_story_job(job, [known[media_id] for media_id in ids], page["access_token"]))
         return {"job_id": job_id, "status": "running"}
