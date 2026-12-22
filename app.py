@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
+from delete_pacer import DeletePacer
 
 app = FastAPI(title="FB Page Cleaner")
 templates = Jinja2Templates(directory="templates")
@@ -288,8 +289,7 @@ async def run_delete_job(job_id: str, req: DeleteRequest):
 
     page_token_by_id = {p["id"]: p.get("access_token") for p in sess["pages"]}
     concurrency = max(1, min(int(req.concurrency or 3), 5))
-    delay_seconds = max(0, min(int(req.delay_ms or 0), 60000)) / 1000.0
-    semaphore = asyncio.Semaphore(concurrency)
+    pacer = DeletePacer(concurrency, req.delay_ms or 0)
     job["concurrency"] = concurrency
 
     async with httpx.AsyncClient(timeout=30.0) as client:
@@ -302,7 +302,7 @@ async def run_delete_job(job_id: str, req: DeleteRequest):
                 result = {"post_id": post_id, "success": True, "dry_run": True,
                           "message": "Simulasi berhasil (tidak dihapus)"}
             else:
-                async with semaphore:
+                async with pacer:
                     try:
                         r = await client.delete(f"{BASE_URL}/{post_id}",
                                                 params={"access_token": page_token})
@@ -320,8 +320,6 @@ async def run_delete_job(job_id: str, req: DeleteRequest):
                         result = {"post_id": post_id, "success": False, "error": f"Network error: {str(e)}"}
                     except Exception as e:
                         result = {"post_id": post_id, "success": False, "error": str(e)}
-                    if delay_seconds:
-                        await asyncio.sleep(delay_seconds)
 
             # Update small in-memory counters as each item finishes; no extra Meta API calls.
             job["results"].append(result)

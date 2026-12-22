@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
+from delete_pacer import DeletePacer
 
 GRAPH = "https://graph.facebook.com/v27.0"
 ID = re.compile(r"^[0-9]{1,30}$")
@@ -18,7 +19,6 @@ POST_ID = re.compile(r"^[0-9]{1,25}(?:_[0-9]{1,30})?$")
 RATE_CODES = {4, 17, 32, 613, 80001}
 STORY_JOBS: dict[str, dict[str, Any]] = {}
 ACTIVE_PAGES: set[str] = set()
-DELETE_SLOTS = asyncio.Semaphore(3)  # Shared across jobs and browser devices.
 templates = Jinja2Templates(directory="templates")
 
 
@@ -28,8 +28,8 @@ class StoryDeleteRequest(BaseModel):
     media_ids: list[str] = Field(default_factory=list, max_length=100)
     automatic: bool = False
     dry_run: bool = False
-    delay_ms: int = Field(default=800, ge=300, le=60000)
-    concurrency: int = Field(default=3, ge=1, le=3)
+    delay_ms: int = Field(default=300, ge=0, le=60000)
+    concurrency: int = Field(default=3, ge=1, le=5)
 
 
 class MetaFailure(Exception):
@@ -128,8 +128,9 @@ async def run_story_job(job: dict, first_batch: list[dict], token: str):
     seen_failed: set[str] = set()
     consecutive_failures = 0
     batch = first_batch
+    pacer = DeletePacer(job["max_concurrency"], job["delay_ms"])
     async def remove(client: httpx.AsyncClient, story: dict):
-        async with DELETE_SLOTS:
+        async with pacer:
             try:
                 response = await client.delete(f"{GRAPH}/{story['media_id']}",
                                                headers={"Authorization": f"Bearer {token}"})
@@ -157,8 +158,7 @@ async def run_story_job(job: dict, first_batch: list[dict], token: str):
                                     "success": True, "dry_run": True, "error": None, "code": None, "usage": 0}
                                    for story in wave]
                     else:
-                        current = job["current_usage"]
-                        width = min(job["max_concurrency"], 1 if current >= 70 else 2 if current >= 50 else 3)
+                        width = pacer.concurrency
                         wave = batch[offset:offset + width]
                         results = await asyncio.gather(*(remove(client, story) for story in wave))
                         job["active_concurrency"] = width
@@ -190,16 +190,7 @@ async def run_story_job(job: dict, first_batch: list[dict], token: str):
                         job["current_usage"] = observed_usage
                     usage = job["current_usage"]
                     job["usage"] = max(job["usage"], usage)
-                    if job["dry_run"]:
-                        continue
-                    if usage >= 90:
-                        job["note"] = "Pemakaian kuota Meta tinggi; jeda 60 detik."
-                        for _ in range(60):
-                            if job["stop"]:
-                                break
-                            await asyncio.sleep(1)
-                    else:
-                        await asyncio.sleep(max(job["delay_ms"] / 1000, 2 if usage >= 70 else 0))
+                    # DeletePacer holds each slot during its delay, matching the Feed worker.
                 if job["stop"] or not job["automatic"] or job["dry_run"]:
                     break
                 await asyncio.sleep(1)
