@@ -131,6 +131,7 @@ async function poll(){
     say(lastJob.note || (lastJob.status==="running"?"Proses sedang berjalan...":"Proses "+lastJob.status+"."));
     if(lastJob.status!=="running"){
       clearInterval(timer);timer=null;jobId="";
+      el("stop").hidden=true;
       el("csv").hidden=!lastJob.results.length;
       el("load").disabled=false;el("deleteBatch").disabled=el("deleteAll").disabled=false;
       if(!lastJob.dry_run){batch=[];el("preview").hidden=true}

@@ -125,6 +125,8 @@ async def fetch_story_batch(client: httpx.AsyncClient, page_id: str, token: str)
 async def run_story_job(job: dict, first_batch: list[dict], token: str):
     page_id = job["page_id"]
     seen_success: set[str] = set()
+    seen_failed: set[str] = set()
+    consecutive_failures = 0
     batch = first_batch
     async def remove(client: httpx.AsyncClient, story: dict):
         async with DELETE_SLOTS:
@@ -166,6 +168,7 @@ async def run_story_job(job: dict, first_batch: list[dict], token: str):
                         job["completed"] += 1
                         if result["success"]:
                             job["success"] += 1
+                            consecutive_failures = 0
                             if not job["dry_run"]:
                                 seen_success.add(result["media_id"])
                         elif result["code"] in RATE_CODES:
@@ -174,8 +177,12 @@ async def run_story_job(job: dict, first_batch: list[dict], token: str):
                             job["note"] = f"Meta membatasi kuota (kode {result['code']}). Lanjutkan setelah pulih."
                         else:
                             job["failed"] += 1
-                            job["stop"] = True
-                            job["note"] = result["error"]
+                            consecutive_failures += 1
+                            seen_failed.add(result["media_id"])
+                            job["note"] = "Satu Story gagal; melanjutkan Story lain. Periksa laporan CSV setelah selesai."
+                            if consecutive_failures >= 3:
+                                job["stop"] = True
+                                job["note"] = "Tiga Story berturut-turut gagal. Proses dihentikan agar tidak membuang kuota; periksa laporan CSV."
                     if job["stop"]:
                         break
                     observed_usage = max((result["usage"] for result in results), default=0)
@@ -196,14 +203,22 @@ async def run_story_job(job: dict, first_batch: list[dict], token: str):
                 if job["stop"] or not job["automatic"] or job["dry_run"]:
                     break
                 await asyncio.sleep(1)
-                batch, has_more, next_usage = await fetch_story_batch(client, page_id, token)
+                next_batch, has_more, next_usage = await fetch_story_batch(client, page_id, token)
                 if next_usage:
                     job["current_usage"] = next_usage
-                if any(item["media_id"] in seen_success for item in batch):
+                if any(item["media_id"] in seen_success for item in next_batch):
                     raise MetaFailure("Story yang dihapus masih muncul di Meta. Periksa arsip sebelum melanjutkan.")
+                batch = [item for item in next_batch if item["media_id"] not in seen_failed]
+                if next_batch and not batch:
+                    job["note"] = "Story yang tersisa pada halaman ini gagal dihapus. Muat ulang arsip dan periksa laporan CSV."
+                    break
                 if not batch and has_more:
                     raise MetaFailure("Arsip belum habis tetapi halaman Meta kosong.")
-        job["status"] = "stopped" if job["stop"] else "completed"
+        job["status"] = "stopped" if job["stop"] else "partial" if job["failed"] else "completed"
+        if job["status"] == "partial" and job["note"].startswith("Satu Story gagal"):
+            job["note"] = f"Selesai sebagian: {job['success']} berhasil, {job['failed']} gagal. Periksa laporan CSV; Story gagal masih ada di arsip."
+        elif job["status"] == "completed":
+            job["note"] = f"Selesai: {job['success']} {'disimulasikan' if job['dry_run'] else 'berhasil dihapus'}."
     except MetaFailure as exc:
         job["note"] = exc.message
         job["status"] = "rate_limited" if exc.code in RATE_CODES else "error"
